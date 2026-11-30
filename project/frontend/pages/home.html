@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Home</title>
+    <link rel="stylesheet" href="/frontend/styles/nullstyle.css">
+    <link rel="stylesheet" href="/frontend/styles/home.css">
+</head>
+<body>
+    <header>
+        <div class="header-div">
+            <a href="">
+                <img src="/frontend/assets/img/logo.png" alt="логотип" class="logo">
+            </a>
+            <div class="search-container">
+                <input type="text" name="" id="search-input">
+            </div>
+            <div class="user-container">
+                <button class="home-button" id="login-button">Войти</button>
+                <div class="user">
+                    <button class="user__icon">
+                        <img src="/frontend/assets/img/user-round.svg" alt="Аватарка">
+                    </button>
+                    <div class="user__menu">
+                        <button class="user__menu__btn">Мои вакансии</button>
+                        <button class="user__menu__btn">Создать вакансию</button>
+                        <button class="user__menu__btn">Список откликов</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <main>
+        <div class="vacancies">
+
+        </div>
+    </main>
+
+    <footer></footer>
+
+    <template id="vacancy">
+        <div class="vacancy">
+            <h2 class="vacancy__title">Fullstack Developer</h2>
+            <h4 class="vacancy__company">Компания: <span>ООО Рога и копыта</span></h4>
+            <p class="vanancy__salary">Оплата: <span>не указана</span></p>
+            <p class="vanancy__description">Описание <span>вакансии:</span></p>
+            <p class="vanancy__createAT">Дата публикации: <span>26.11.2026</span></p>
+            <button class="home-button respond-button">Откликнуться</button>
+        </div>
+    </template>
+
+    <script src="/frontend/scripts/home.js"></script>
+</body>
+</html>
