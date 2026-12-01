@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Создать вакансию</title>
+    <link rel="stylesheet" href="/frontend/styles/nullstyle.css">
+    <link rel="stylesheet" href="/frontend/styles/regandlog.css">
+</head>
+<body>
+    <form class="form" style="max-width: 500px; width: 90%;">
+        <h2 class="header">Новая вакансия</h2>
+        <div class="input_container">
+            <label for="title">Должность (название):</label>
+            <input type="text" name="title" required placeholder="Например: Frontend Developer">
+        </div>
+        <div class="input_container">
+            <label for="company">Компания:</label>
+            <input type="text" name="company" required placeholder="ООО Рога и копыта">
+        </div>
+        <div class="input_container">
+            <label for="salary">Зарплата:</label>
+            <input type="text" name="salary" placeholder="от 100 000 руб.">
+        </div>
+        <div class="input_container">
+            <label for="description">Описание:</label>
+            <textarea name="description" rows="4" style="width: 100%; border: 1px solid #ccc; border-radius: 5px; padding: 8px; resize: vertical;"></textarea>
+        </div>
+        <button class="submit_btn" type="submit">Опубликовать</button>
+        <a href="/frontend/pages/home.html">← На главную</a>
+    </form>
+    <script src="/frontend/scripts/add.js"></script>
+</body>
+</html>

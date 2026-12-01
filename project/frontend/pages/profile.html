@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Личный кабинет</title>
+    <link rel="stylesheet" href="/frontend/styles/nullstyle.css">
+    <link rel="stylesheet" href="/frontend/styles/home.css">
+</head>
+<body>
+    <header>
+        <div class="header-div">
+            <a href="/frontend/pages/home.html">
+                <img src="/frontend/assets/img/logo.png" alt="логотип" class="logo">
+            </a>
+            <div style="display: flex; gap: 10px;">
+                <button class="home-button" onclick="window.location.href='/frontend/pages/home.html'">На главную</button>
+                <button class="home-button" onclick="window.location.href='/frontend/pages/add.html'">+ Вакансия</button>
+                <button class="home-button" id="logout-btn" style="background: #d9534f;">Выйти</button>
+            </div>
+        </div>
+    </header>
+
+    <main style="max-width: 900px; margin: 20px auto; padding: 0 15px;">
+        <h2 id="section-title" style="font-size: 24px; margin-bottom: 20px; font-weight: bold;">Мои вакансии</h2>
+        <div class="vacancies" id="list-container"></div>
+    </main>
+
+    <script src="/frontend/scripts/profile.js"></script>
+</body>
+</html>

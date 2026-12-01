@@ -1,6 +1,7 @@
+const API_URL = "";
 const form = document.querySelector(".form");
 
-function handleSubmit(event) {
+async function handleSubmit(event) {
     event.preventDefault();
     const inputs = form.querySelectorAll("input");
     const body = {};
@@ -9,7 +10,26 @@ function handleSubmit(event) {
         body[input.name] = input.value;
     });
 
-    console.log(body)
+    try {
+        const res = await fetch(`${API_URL}/register`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            body: JSON.stringify(body)
+        });
+
+        const data = await res.json();
+
+        if (!res.ok) {
+            alert(data.error || "Ошибка регистрации");
+            return;
+        }
+
+        window.location.href = "/frontend/pages/home.html";
+    } catch (err) {
+        console.error(err);
+        alert("Ошибка соединения с сервером");
+    }
 }
 
 form.addEventListener("submit", handleSubmit);
