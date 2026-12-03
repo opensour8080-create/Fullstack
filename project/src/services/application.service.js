@@ -24,7 +24,10 @@ module.exports = {
   },
 
   async getVacancyResponses(ownerId, vacancyId) {
-    const vacancy = await vacancyRepo.findById(vacancyId);
+
+    console.log(vacancyId, ownerId)
+    const [vacancy] = await vacancyRepo.findById(vacancyId);
+    console.log(vacancy)
     if (!vacancy) throw httpError(404, "Vacancy not found");
     if (String(vacancy.user_id) !== String(ownerId)) {
       throw httpError(403, "Forbidden");

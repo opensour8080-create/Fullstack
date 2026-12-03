@@ -1,4 +1,5 @@
 const form = document.querySelector(".form");
+const API_URL = "http://localhost:8080";
 
 form.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -6,7 +7,7 @@ form.addEventListener("submit", async (e) => {
     const body = Object.fromEntries(formData.entries());
 
     try {
-        const res = await fetch("/vacancies", {
+        const res = await fetch(`${API_URL}/vacancies`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             credentials: "include",

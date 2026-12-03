@@ -1,4 +1,4 @@
-const API_URL = "";
+const API_URL = "http://localhost:8080";
 
 const vacanciesContainer = document.querySelector(".vacancies");
 const vacancyTemplate = document.querySelector("#vacancy");
@@ -67,7 +67,7 @@ function showUser(user) {
 
 async function getUser() {
     try {
-        const res = await fetch(`${API_URL}/me`, { credentials: "include" });
+        const res = await fetch(`${API_URL}/me`, { method: 'GET', credentials: "include" });
         if (!res.ok) return null;
         return await res.json();
     } catch (err) {
@@ -103,26 +103,19 @@ userButton.addEventListener("click", () => {
     userMenu.classList.toggle("user__menu--active");
 });
 
-searchInput.addEventListener("input", () => {
-    const cards = vacanciesContainer.children;
+searchInput.addEventListener("input", async (e) => {
+    const value = e.target.value
+    const vacancies = await getVacancies();
+    const filtered = vacancies.filter(vac => {
+        return vac.title.toLowerCase().includes(value.trim().toLowerCase())
+            ||  vac.description.toLowerCase().includes(value.trim().toLowerCase())
+            ||  vac.company.toLowerCase().includes(value.trim().toLowerCase())
+            ||  vac.salary.toLowerCase().includes(value.trim().toLowerCase())
+    })
 
-    for (let i = 0; i < cards.length; i++) {
-        const tags = cards[i].children;
-        cards[i].style.display = (
-            conformity(tags) ||
-            conformity(tags) ||
-            conformity(tags) ||
-            conformity(tags) ||
-            conformity(tags))
-            ? "flex" : "none";
-    }
+    vacanciesContainer.innerHTML = ''
+    filtered.forEach(renderVacancy)
 });
-
-function conformity(x) {
-    return x.textContent.toLowerCase().includes(searchInput.value.toLowerCase());
-}
-
-
 
 const menuButtons = document.querySelectorAll(".user__menu__btn");
 if (menuButtons.length >= 3) {

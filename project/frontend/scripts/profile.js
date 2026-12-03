@@ -3,14 +3,16 @@ const titleEl = document.getElementById("section-title");
 const params = new URLSearchParams(window.location.search);
 const tab = params.get("tab") || "my-vacancies";
 
+const API_URL = "http://localhost:8080";
+
 document.getElementById("logout-btn").addEventListener("click", async () => {
-    await fetch("/logout", { method: "POST", credentials: "include" });
+    await fetch(`${API_URL}/logout`, { method: "POST", credentials: "include" });
     window.location.href = "/frontend/pages/home.html";
 });
 
 async function loadMyVacancies() {
     titleEl.textContent = "Мои вакансии";
-    const res = await fetch("/vacancies/my", { credentials: "include" });
+    const res = await fetch(`${API_URL}/vacancies/my`, { credentials: "include" });
     if (res.status === 401) return window.location.href = "/frontend/pages/login.html";
     const list = await res.json();
 
@@ -37,13 +39,13 @@ async function loadMyVacancies() {
 
         card.querySelector(".btn-delete").addEventListener("click", async () => {
             if (!confirm("Удалить вакансию?")) return;
-            await fetch(`/vacancies/${v.id}`, { method: "DELETE", credentials: "include" });
+            await fetch(`${API_URL}/vacancies/${v.id}`, { method: "DELETE", credentials: "include" });
             card.remove();
         });
 
         card.querySelector(".btn-responses").addEventListener("click", async () => {
             const box = card.querySelector(".responses-box");
-            const rRes = await fetch(`/vacancies/${v.id}/responses`, { credentials: "include" });
+            const rRes = await fetch(`${API_URL}/vacancies/${v.id}/responses`, { credentials: "include" });
             const responses = await rRes.json();
             if (!responses.length) {
                 box.innerHTML = "<p>Откликов пока нет.</p>";
@@ -58,7 +60,7 @@ async function loadMyVacancies() {
 
 async function loadMyApplications() {
     titleEl.textContent = "Мои отклики";
-    const res = await fetch("/my-applications", { credentials: "include" });
+    const res = await fetch(`${API_URL}/my-applications`, { credentials: "include" });
     if (res.status === 401) return window.location.href = "/frontend/pages/login.html";
     const list = await res.json();
 

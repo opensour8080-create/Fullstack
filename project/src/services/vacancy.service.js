@@ -34,7 +34,7 @@ module.exports = {
   },
 
   async remove(userId, id) {
-    const existing = await repo.findById(id);
+    const [existing] = await repo.findById(id);
     if (!existing) throw httpError(404, "Not found");
     if (String(existing.user_id) !== String(userId)) {
       throw httpError(403, "Forbidden");
