@@ -3,28 +3,62 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Создать вакансию</title>
+    <title>Новая вакансия — EuroJobs</title>
     <link rel="stylesheet" href="/frontend/styles/nullstyle.css">
     <link rel="stylesheet" href="/frontend/styles/regandlog.css">
 </head>
-<body>
-    <form class="form" style="max-width: 500px; width: 90%;">
+<body style="height:auto; min-height:100vh; padding: 30px 10px;">
+    <form class="form" style="max-width: 600px; width: 100%;">
         <h2 class="header">Новая вакансия</h2>
         <div class="input_container">
-            <label for="title">Должность (название):</label>
-            <input type="text" name="title" required placeholder="Например: Frontend Developer">
+            <label>Должность:</label>
+            <input type="text" name="title" required placeholder="Senior Fullstack Engineer">
         </div>
         <div class="input_container">
-            <label for="company">Компания:</label>
-            <input type="text" name="company" required placeholder="ООО Рога и копыта">
+            <label>Компания:</label>
+            <input type="text" name="company" required placeholder="TechCorp Europe GmbH">
         </div>
         <div class="input_container">
-            <label for="salary">Зарплата:</label>
-            <input type="text" name="salary" placeholder="от 100 000 руб.">
+            <label>Локация:</label>
+            <input type="text" name="location" placeholder="Берлин, Германия / Удалённо">
         </div>
         <div class="input_container">
-            <label for="description">Описание:</label>
-            <textarea name="description" rows="4" style="width: 100%; border: 1px solid #ccc; border-radius: 5px; padding: 8px; resize: vertical;"></textarea>
+            <label>Зарплата:</label>
+            <input type="text" name="salary" placeholder="€4 500 – €6 000 net">
+        </div>
+        <div style="display:grid; grid-template-columns: 1fr 1fr 1fr; gap:10px;">
+            <div class="input_container">
+                <label>Формат:</label>
+                <select name="work_format" style="padding:8px; border:1px solid #ccc;">
+                    <option value="remote">Удалённо</option>
+                    <option value="hybrid">Гибрид</option>
+                    <option value="office">Офис</option>
+                </select>
+            </div>
+            <div class="input_container">
+                <label>Уровень:</label>
+                <select name="experience_level" style="padding:8px; border:1px solid #ccc;">
+                    <option value="junior">Junior</option>
+                    <option value="middle" selected>Middle</option>
+                    <option value="senior">Senior / Lead</option>
+                </select>
+            </div>
+            <div class="input_container">
+                <label>Занятость:</label>
+                <select name="employment_type" style="padding:8px; border:1px solid #ccc;">
+                    <option value="full-time">Full-time</option>
+                    <option value="part-time">Part-time</option>
+                    <option value="contract">B2B / Contract</option>
+                </select>
+            </div>
+        </div>
+        <div class="input_container">
+            <label>Навыки / теги (через запятую):</label>
+            <input type="text" name="tags" placeholder="Node.js, React, PostgreSQL, Docker">
+        </div>
+        <div class="input_container">
+            <label>Описание:</label>
+            <textarea name="description" rows="4" style="width:100%; border:1px solid #ccc; border-radius:5px; padding:8px;"></textarea>
         </div>
         <button class="submit_btn" type="submit">Опубликовать</button>
         <a href="/frontend/pages/home.html">← На главную</a>

@@ -1,132 +1,75 @@
-const API_URL = "";
+const box = document.getElementById("vacancies-list");
+const search = document.getElementById("search-input");
+const fmt = document.getElementById("filter-format");
+const lvl = document.getElementById("filter-level");
+const typ = document.getElementById("filter-type");
+let all = [], me = null;
 
-const vacanciesContainer = document.querySelector(".vacancies");
-const vacancyTemplate = document.querySelector("#vacancy");
-const userContainer = document.querySelector(".user");
-const loginButton = document.querySelector("#login-button");
-const userMenu = document.querySelector(".user__menu");
-const userButton = document.querySelector(".user__icon");
-const searchInput = document.querySelector("#search-input");
-
-async function sendApplication(vacancy) {
-    const user = await getUser();
-    if (!user) {
-        window.location.href = "/frontend/pages/login.html";
-        return;
-    }
-
-    try {
-        const res = await fetch(`${API_URL}/vacancies/${vacancy.id}/apply`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            credentials: "include",
-            body: JSON.stringify({})
-        });
-
-        const data = await res.json();
-
-        if (!res.ok) {
-            alert(data.error || "Не удалось отправить отклик");
-            return;
-        }
-
-        alert("Заявка успешно отправлена!");
-    } catch (err) {
-        console.error(err);
-        alert("Ошибка соединения с сервером");
-    }
+function el(t, cls, txt) {
+  const n = document.createElement(t);
+  if (cls) n.className = cls;
+  if (txt !== undefined) n.textContent = txt;
+  return n;
 }
 
-function renderVacancy(vacancy) {
-    const clone = vacancyTemplate.content.cloneNode(true).querySelector(".vacancy");
-    vacanciesContainer.append(clone);
+function draw(list) {
+  box.innerHTML = "";
+  if (!list.length) { box.append(el("p", "", "Вакансий не найдено.")); return; }
+  for (const v of list) {
+    const card = el("div", "vacancy");
+    const top = el("div", "vacancy-top");
+    const left = el("div");
+    const a = el("a", "vacancy__title", v.title);
+    a.href = "/frontend/pages/vacancy.html?id=" + v.id;
+    a.style.textDecoration = "none";
+    left.append(a, el("p", "vacancy__company", (v.company || "") + " • " + (v.location || "Удалённо")));
+    top.append(left, el("div", "vacancy__salary", v.salary || "По договорённости"));
 
-    clone.querySelector(".vacancy__title").textContent = vacancy.title || "Без названия";
-    clone.querySelector(".vacancy__company span").textContent = vacancy.company || "Не указана";
-    clone.querySelector(".vanancy__salary span").textContent = vacancy.salary || "Не указана";
-    clone.querySelector(".vanancy__description span").textContent = vacancy.description || "";
-    
-    const dateStr = vacancy.created_at 
-        ? new Date(vacancy.created_at).toLocaleDateString("ru-RU") 
-        : "";
-    clone.querySelector(".vanancy__createAT span").textContent = dateStr;
+    const badges = el("div", "badges");
+    badges.append(el("span", "badge", v.work_format || "remote"), el("span", "badge badge--gray", v.experience_level || "middle"));
 
-    const applicationBtn = clone.querySelector(".respond-button");
-    applicationBtn.addEventListener("click", () => sendApplication(vacancy));
+    const foot = el("div", "vacancy-footer");
+    const btn = el("button", "home-button", "Откликнуться");
+    btn.onclick = async () => {
+      if (!me) { location.href = "/frontend/pages/login.html"; return; }
+      const coverLetter = prompt("Сопроводительное письмо:", "");
+      if (coverLetter === null) return;
+      const r = await fetch("/vacancies/" + v.id + "/apply", {
+        method: "POST", headers: { "Content-Type": "application/json" }, credentials: "include",
+        body: JSON.stringify({ coverLetter })
+      });
+      const d = await r.json();
+      alert(r.ok ? "Отклик отправлен!" : (d.error || "Ошибка"));
+    };
+    foot.append(el("span", "vacancy__date", v.tags || ""), btn);
+    card.append(top, badges, el("p", "vacancy__description", v.description || ""), foot);
+    box.append(card);
+  }
 }
 
-function showUser(user) {
-    if (user) {
-        loginButton.style.display = "none";
-        userContainer.style.display = "block";
-    } else {
-        userContainer.style.display = "none";
-        loginButton.style.display = "block";
-    }
+function filter() {
+  const q = (search?.value || "").toLowerCase().trim();
+  draw(all.filter(v =>
+    (!fmt?.value || v.work_format === fmt.value) &&
+    (!lvl?.value || v.experience_level === lvl.value) &&
+    (!typ?.value || v.employment_type === typ.value) &&
+    (!q || (v.title + " " + v.company + " " + v.tags + " " + v.description).toLowerCase().includes(q))
+  ));
 }
 
-async function getUser() {
-    try {
-        const res = await fetch(`${API_URL}/me`, { credentials: "include" });
-        if (!res.ok) return null;
-        return await res.json();
-    } catch (err) {
-        return null;
-    }
-}
+(async () => {
+  try { const r = await fetch("/me", { credentials: "include" }); if (r.ok) me = await r.json(); } catch (_) {}
+  if (me) {
+    document.getElementById("login-button").style.display = "none";
+    const u = document.querySelector(".user");
+    u.style.display = "block";
+    document.querySelector(".user__icon").onclick = () => location.href = "/frontend/pages/profile.html";
+  } else {
+    document.getElementById("login-button").onclick = () => location.href = "/frontend/pages/login.html";
+  }
+  const res = await fetch("/vacancies");
+  if (res.ok) all = await res.json();
+  filter();
+})();
 
-async function getVacancies() {
-    try {
-        const res = await fetch(`${API_URL}/vacancies`, { credentials: "include" });
-        if (!res.ok) return [];
-        return await res.json();
-    } catch (err) {
-        console.error("Ошибка загрузки вакансий:", err);
-        return [];
-    }
-}
-
-async function init() {
-    const user = await getUser();
-    const vacancies = await getVacancies();
-    vacancies.forEach(renderVacancy);
-    showUser(user);
-}
-
-init();
-
-loginButton.addEventListener("click", () => {
-    window.location.href = "/frontend/pages/login.html";
-});
-
-userButton.addEventListener("click", () => {
-    userMenu.classList.toggle("user__menu--active");
-});
-
-searchInput.addEventListener("input", () => {
-    const cards = vacanciesContainer.children;
-
-    for (let i = 0; i < cards.length; i++) {
-        const tags = cards[i].children;
-        cards[i].style.display = (
-            conformity(tags) ||
-            conformity(tags) ||
-            conformity(tags) ||
-            conformity(tags) ||
-            conformity(tags))
-            ? "flex" : "none";
-    }
-});
-
-function conformity(x) {
-    return x.textContent.toLowerCase().includes(searchInput.value.toLowerCase());
-}
-
-
-
-const menuButtons = document.querySelectorAll(".user__menu__btn");
-if (menuButtons.length >= 3) {
-    menuButtons[0].addEventListener("click", () => window.location.href = "/frontend/pages/profile.html?tab=my-vacancies");
-    menuButtons[1].addEventListener("click", () => window.location.href = "/frontend/pages/add.html");
-    menuButtons[2].addEventListener("click", () => window.location.href = "/frontend/pages/profile.html?tab=applications");
-}
+[search, fmt, lvl, typ].forEach(i => i && i.addEventListener("input", filter));

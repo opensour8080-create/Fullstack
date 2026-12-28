@@ -25,6 +25,8 @@ const Router_vacancies = require("./routers/router_vacancies.js");
 
 app.use("/", Router_user);
 app.use("/", Router_vacancies);
+app.use("/", require("./routers/router_features"));
+app.use("/", require("./routers/router_resumes"));
 
 app.use((err, req, res, next) => {
   console.error(err);

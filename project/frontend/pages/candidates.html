@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>База резюме кандидатов — EuroJobs</title>
+    <link rel="stylesheet" href="/frontend/styles/nullstyle.css">
+    <link rel="stylesheet" href="/frontend/styles/home.css">
+</head>
+<body>
+    <header>
+        <div class="header-div">
+            <a href="/frontend/pages/home.html" style="display:flex; align-items:center; gap:10px; text-decoration:none;">
+                <img src="/frontend/assets/img/logo.png" alt="Logo" class="logo">
+                <span class="brand-title">EuroJobs</span>
+            </a>
+            <div class="user-container">
+                <button class="home-button btn-outline" onclick="location.href='/frontend/pages/home.html'">Вакансии</button>
+                <button class="home-button" onclick="location.href='/frontend/pages/profile.html'">Личный кабинет</button>
+            </div>
+        </div>
+    </header>
+    <main style="max-width:1000px; margin:24px auto; padding:0 20px;">
+        <h1 style="font-size:24px; font-weight:800; margin-bottom:16px;"> База резюме соискателей</h1>
+        <input type="text" id="cand-search" placeholder="Поиск по должности, навыкам (React, Python, English)..." style="width:100%; padding:12px; border:1px solid #d1d5db; border-radius:8px; margin-bottom:20px; font-size:15px;">
+        <div id="cand-list" style="display:flex; flex-direction:column; gap:14px;">Загрузка кандидатов...</div>
+    </main>
+    <script>
+      let candidates = [];
+      const listEl = document.getElementById("cand-list");
+      const searchEl = document.getElementById("cand-search");
+
+      function render(items) {
+        if (!items.length) {
+          listEl.innerHTML = "<p style='color:#6b7280;'>Пока нет опубликованных резюме. Соискатели могут заполнить их в разделе «Моё резюме».</p>";
+          return;
+        }
+        listEl.innerHTML = items.map(c => {
+          const tags = (c.skills || "").split(",").map(s => s.trim()).filter(Boolean)
+            .map(s => '<span class="badge badge--tag">' + s + '</span>').join("");
+          return '<div class="vacancy">' +
+            '<div class="vacancy-top"><div><h2 class="vacancy__title">' + c.position + '</h2><p class="vacancy__company"><b>' + c.name + '</b> •  ' + c.email + '</p></div><div class="vacancy__salary">' + (c.expected_salary || "З/п по договорённости") + '</div></div>' +
+            '<div class="badges">' + tags + '</div>' +
+            '<p class="vacancy__description">' + (c.bio || "") + '</p>' +
+            '<div class="vacancy-footer">' + (c.portfolio_url ? '<a href="' + c.portfolio_url + '" target="_blank" style="color:#2563eb; font-weight:600;"> Портфолио / CV</a>' : '<span></span>') +
+            '<a href="mailto:' + c.email + '?subject=Приглашение на собеседование" class="home-button" style="text-decoration:none;">Написать кандидату</a></div>' +
+          '</div>';
+        }).join("");
+      }
+
+      searchEl.addEventListener("input", () => {
+        const q = searchEl.value.toLowerCase().trim();
+        render(candidates.filter(c => (c.name + " " + c.position + " " + c.skills + " " + c.bio).toLowerCase().includes(q)));
+      });
+
+      fetch("/candidates").then(r => r.json()).then(data => { candidates = data; render(candidates); });
+    </script>
+</body>
+</html>
