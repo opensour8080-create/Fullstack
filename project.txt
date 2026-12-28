@@ -1,0 +1,2611 @@
+==> ./README.md <==
+# Backend (Аналог hh.ru)
+
+## Как запустить локально
+1. Перейди в папку `project`: `cd project`
+2. Установи зависимости: `npm install`
+3. Создай файл `.env` с настройками своей PostgreSQL базы:
+   ```env
+   DB_USER=postgres
+   DB_HOST=localhost
+   DB_NAME=твое_имя_бд
+   DB_PASSWORD=твой_пароль
+   DB_PORT=5432
+   PORT=3000
+   ```
+4. Накати таблицы в свою БД из файла `project/src/config/init.sql`.
+5. Запусти сервер: `node server.js` (поднимется на `http://localhost:3000`).
+
+---
+
+## Главное правило для фронтенда (Авторизация)
+Авторизация работает на сессиях (cookie `connect.sid`).
+**Во всех `fetch`-запросах обязательно передавай `credentials: "include"`** (в `axios` — `withCredentials: true`), иначе сервер не увидит сессию и вернёт `401`.
+
+### Готовая функция для запросов:
+```js
+const API = "http://localhost:3000";
+
+async function api(url, method = "GET", body = null) {
+  const opts = {
+    method,
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+  };
+  if (body) opts.body = JSON.stringify(body);
+  const res = await fetch(API + url, opts);
+  if (res.status === 204) return null;
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Ошибка сервера");
+  return data;
+}
+```
+
+---
+
+## Все эндпоинты API
+
+### 1. Юзеры и сессия
+* `POST /register` — регистрация. Body: `{ "name": "Иван", "email": "a@b.ru", "password": "123456" }`
+* `POST /login` — вход. Body: `{ "email": "a@b.ru", "password": "123456" }`
+* `POST /logout` — выход.
+* `GET /me` — проверка авторизации. Возвращает `{ "userId": 1 }` или `401`.
+* `PUT /register/:id` — обновить профиль (нужна авторизация, только свой `id`).
+
+### 2. Вакансии
+* `GET /vacancies` — получить все вакансии.
+* `GET /vacancies/:id` — получить одну вакансию.
+* `GET /vacancies/my` — мои созданные вакансии (нужна авторизация).
+* `POST /vacancies` — создать вакансию (нужна авторизация). Body: `{ "title": "...", "description": "...", "company": "...", "salary": "100000" }`
+* `PUT /vacancies/:id` — редактировать вакансию (только автор).
+* `DELETE /vacancies/:id` — удалить вакансию (только автор).
+
+### 3. Отклики
+* `POST /vacancies/:id/apply` — откликнуться на вакансию (нужна авторизация, нельзя на свою). Body: `{ "coverLetter": "Текст..." }`
+* `GET /my-applications` — список вакансий, на которые я откликнулся (нужна авторизация).
+* `GET /vacancies/:id/responses` — список кандидатов, откликнувшихся на мою вакансию (только автор).
+
+==> ./project/package.json <==
+{
+  "dependencies": {
+    "bcrypt": "^6.0.0",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.9",
+    "express": "^5.3.0",
+    "express-session": "^1.19.0",
+    "jsonwebtoken": "^9.0.3",
+    "pg": "^8.23.1"
+  }
+}
+
+==> ./project/docker-compose.yml <==
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: opensor_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: opensor
+      POSTGRES_PASSWORD: opensor
+      POSTGRES_DB: opensor
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./src/config/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U opensor -d opensor"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:
+
+==> ./project/src/services/application.service.js <==
+const appRepo = require("../repositories/application.repository");
+const vacancyRepo = require("../repositories/vacancy.repository");
+
+const httpError = (status, message) =>
+  Object.assign(new Error(message), { status });
+
+module.exports = {
+  async apply(userId, vacancyId, { coverLetter }) {
+    const vacancy = await vacancyRepo.findById(vacancyId);
+    if (!vacancy) throw httpError(404, "Vacancy not found");
+
+    if (String(vacancy.user_id) === String(userId)) {
+      throw httpError(400, "Cannot apply to your own vacancy");
+    }
+
+    const already = await appRepo.findByUserAndVacancy(userId, vacancyId);
+    if (already) throw httpError(409, "Already applied");
+
+    return appRepo.create({ userId, vacancyId, coverLetter });
+  },
+
+  async getMyApplications(userId) {
+    return appRepo.findByApplicant(userId);
+  },
+
+  async getVacancyResponses(ownerId, vacancyId) {
+    const vacancy = await vacancyRepo.findById(vacancyId);
+    if (!vacancy) throw httpError(404, "Vacancy not found");
+    if (String(vacancy.user_id) !== String(ownerId)) {
+      throw httpError(403, "Forbidden");
+    }
+    return appRepo.findByVacancy(vacancyId);
+  },
+};
+
+==> ./project/src/services/vacancy.service.js <==
+const repo = require("../repositories/vacancy.repository");
+
+const httpError = (status, message) =>
+  Object.assign(new Error(message), { status });
+
+module.exports = {
+  async list() {
+    return repo.findAll();
+  },
+
+  async listByUser(userId) {
+    return repo.findByUserId(userId);
+  },
+
+  async get(id) {
+    const v = await repo.findById(id);
+    if (!v) throw httpError(404, "Not found");
+    return v;
+  },
+
+  async create(userId, dto) {
+    this.validate(dto);
+    return repo.create({ ...dto, userId });
+  },
+
+  async update(userId, id, dto) {
+    this.validate(dto);
+    const existing = await repo.findById(id);
+    if (!existing) throw httpError(404, "Not found");
+    if (String(existing.user_id) !== String(userId)) {
+      throw httpError(403, "Forbidden");
+    }
+    return repo.update(id, dto);
+  },
+
+  async remove(userId, id) {
+    const existing = await repo.findById(id);
+    if (!existing) throw httpError(404, "Not found");
+    if (String(existing.user_id) !== String(userId)) {
+      throw httpError(403, "Forbidden");
+    }
+    await repo.remove(id);
+  },
+
+  validate({ title, salary }) {
+    if (!title || typeof title !== "string" || title.trim() === "") {
+      throw httpError(400, "title is required");
+    }
+    if (title.length > 200) {
+      throw httpError(400, "title too long");
+    }
+    if (salary !== undefined && salary !== null && salary !== "" && Number(salary) < 0) {
+      throw httpError(400, "salary must be non-negative");
+    }
+  },
+};
+
+
+==> ./project/src/services/user.service.js <==
+const bcrypt = require("bcrypt");
+const repo = require("../repositories/user.repository");
+
+const httpError = (status, message) =>
+  Object.assign(new Error(message), { status });
+
+module.exports = {
+  async register({ name, email, password }) {
+    if (!name || !email || !password) throw httpError(400, "name, email, password required");
+    if (password.length < 6) throw httpError(400, "password too short");
+
+    const existing = await repo.findByEmail(email);
+    if (existing) throw httpError(409, "email already used");
+
+    const passwordHash = await bcrypt.hash(password, 8);
+    return repo.create({ name, email, passwordHash });
+  },
+
+  async login({ email, password }) {
+    const user = await repo.findByEmail(email);
+    if (!user) throw httpError(400, "Invalid credentials");
+    const ok = await bcrypt.compare(password, user.password);
+    if (!ok) throw httpError(400, "Invalid credentials");
+    return { id: user.id, name: user.name, email: user.email };
+  },
+
+  async update(currentUserId, targetId, { name, email, password }) {
+    if (String(currentUserId) !== String(targetId)) throw httpError(403, "Forbidden");
+    const passwordHash = password ? await bcrypt.hash(password, 8) : null;
+    const updated = await repo.update(targetId, { name, email, passwordHash });
+    if (!updated) throw httpError(404, "Not found");
+    return updated;
+  },
+};
+
+==> ./project/src/app.js <==
+const express = require("express");
+const path = require("path");
+const cors = require("cors");
+const session = require("express-session");
+const app = express();
+
+app.use(cors({
+  origin: true,
+  credentials: true,
+}));
+
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+app.use(express.static(path.join(__dirname, "public")));
+
+app.use(session({
+  secret: "jist_key_for_my_site",
+  resave: false,
+  saveUninitialized: false,
+  cookie: { maxAge: 9000000, secure: false },
+}));
+
+const Router_user = require("./routers/router_user.js");
+const Router_vacancies = require("./routers/router_vacancies.js");
+
+app.use("/", Router_user);
+app.use("/", Router_vacancies);
+
+app.use((err, req, res, next) => {
+  console.error(err);
+  const status = err.status || 500;
+  const message = err.message || "Internal Server Error";
+  res.status(status).json({ error: message });
+});
+
+module.exports = app;
+
+==> ./project/src/middlewares/requireAuth.js <==
+module.exports = {
+  apiAuth(req, res, next) {
+    if (!req.session?.userId) {
+      return res.status(401).json({ error: "Unauthorized" });
+    }
+    next();
+  },
+
+  pageAuth(req, res, next) {
+    if (!req.session?.userId) {
+      return res.redirect("/login");
+    }
+    next();
+  },
+};
+
+==> ./project/src/controllers/vacancy_controller.js <==
+const svc = require("../services/vacancy.service");
+
+module.exports = {
+  async getAll(req, res, next) {
+    try {
+      res.json(await svc.list());
+    } catch (e) { next(e); }
+  },
+
+  async getMy(req, res, next) {
+    try {
+      res.json(await svc.listByUser(req.session.userId));
+    } catch (e) { next(e); }
+  },
+
+  async getOne(req, res, next) {
+    try {
+      res.json(await svc.get(req.params.id));
+    } catch (e) { next(e); }
+  },
+
+  async create(req, res, next) {
+    try {
+      const v = await svc.create(req.session.userId, req.body);
+      res.status(201).json(v);
+    } catch (e) { next(e); }
+  },
+
+  async update(req, res, next) {
+    try {
+      const v = await svc.update(req.session.userId, req.params.id, req.body);
+      res.json(v);
+    } catch (e) { next(e); }
+  },
+
+  async remove(req, res, next) {
+    try {
+      await svc.remove(req.session.userId, req.params.id);
+      res.status(204).end();
+    } catch (e) { next(e); }
+  },
+};
+
+
+==> ./project/src/controllers/application_controller.js <==
+const svc = require("../services/application.service");
+
+module.exports = {
+  async apply(req, res, next) {
+    try {
+      const app = await svc.apply(req.session.userId, req.params.id, req.body);
+      res.status(201).json(app);
+    } catch (e) { next(e); }
+  },
+
+  async myApplications(req, res, next) {
+    try {
+      res.json(await svc.getMyApplications(req.session.userId));
+    } catch (e) { next(e); }
+  },
+
+  async vacancyResponses(req, res, next) {
+    try {
+      res.json(await svc.getVacancyResponses(req.session.userId, req.params.id));
+    } catch (e) { next(e); }
+  },
+};
+
+==> ./project/src/controllers/user_controller.js <==
+const svc = require("../services/user.service");
+
+exports.createUser = async (req, res, next) => {
+  try {
+    const user = await svc.register(req.body);
+    req.session.userId = user.id;
+    res.status(201).json(user);
+  } catch (e) { next(e); }
+};
+
+exports.loginUser = async (req, res, next) => {
+  try {
+    const user = await svc.login(req.body);
+    req.session.userId = user.id;
+    res.status(200).json({ message: "Success", user });
+  } catch (e) { next(e); }
+};
+
+exports.updateUser = async (req, res, next) => {
+  try {
+    if (!req.session?.userId) return res.status(401).json({ error: "unauthorized" });
+    const user = await svc.update(req.session.userId, req.params.id, req.body);
+    res.status(200).json(user);
+  } catch (e) { next(e); }
+};
+
+exports.logoutUser = (req, res) => {
+  if (!req.session) return res.status(200).json({ message: "Logged out" });
+  req.session.destroy((err) => {
+    if (err) return res.status(500).json({ error: "internal" });
+    res.clearCookie("connect.sid");
+    res.status(200).json({ message: "Logged out" });
+  });
+};
+
+==> ./project/src/routers/router_vacancies.js <==
+const express = require("express");
+const router = express.Router();
+const { apiAuth } = require("../middlewares/requireAuth");
+
+const { getAll, getMy, getOne, create, remove, update } = require("../controllers/vacancy_controller");
+const { apply, myApplications, vacancyResponses } = require("../controllers/application_controller");
+
+// Вакансии
+router.get("/vacancies", getAll);
+router.get("/vacancies/my", apiAuth, getMy);
+router.get("/vacancies/:id", getOne);
+router.post("/vacancies", apiAuth, create);
+router.put("/vacancies/:id", apiAuth, update);
+router.delete("/vacancies/:id", apiAuth, remove);
+
+// Отклики
+router.post("/vacancies/:id/apply", apiAuth, apply);
+router.get("/vacancies/:id/responses", apiAuth, vacancyResponses);
+router.get("/my-applications", apiAuth, myApplications);
+
+module.exports = router;
+
+
+==> ./project/src/routers/router_user.js <==
+const express = require("express");
+const path = require("path");
+const router = express.Router();
+
+
+const {createUser, loginUser, updateUser, logoutUser} = require("../controllers/user_controller");
+
+router.get("/", (req, resp) => {
+    resp.send("First Page (/)");
+});
+
+router.get("/main", (req, resp) => {
+    resp.sendFile(path.join(__dirname, "..", "public", "main.html"));
+});
+
+router.get("/add", (req, resp) => {
+    resp.sendFile(path.join(__dirname, "..",  "public", "add.html"));
+});
+
+
+
+router.get("/register", (req, resp) => {
+    resp.sendFile(path.join(__dirname, "..", "public", "register.html"));
+});
+
+
+router.get("/login", (req, resp) => {
+    resp.sendFile(path.join(__dirname, "..", "public", "login.html")); 
+});
+
+router.get("/user", (req, resp) => {
+    resp.sendFile(path.join(__dirname, "..", "public", "user.html"));
+}); 
+
+
+
+
+router.post("/register", createUser);
+router.put("/register/:id", updateUser);
+router.post("/login", loginUser);
+router.post("/logout", logoutUser);
+
+
+
+router.get("/me", (req, resp) => {
+  if (!req.session.userId) return resp.status(401).json({ error: "no auth" });
+  resp.json({ userId: req.session.userId });
+});
+
+
+module.exports = router;
+
+==> ./project/src/public/main.html <==
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Название страницы</title>
+</head>
+<body>
+    <h1>Привет, мир!</h1>
+    <p>Это моя первая HTML-страница.</p>
+</body>
+</html>
+
+
+==> ./project/src/public/user.html <==
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Регистрация</title>
+</head>
+<body>
+    <h2>User</h2>
+
+   
+<button id="logoutBtn">Выйти</button>
+
+<script>
+  document.getElementById("logoutBtn").addEventListener("click", async () => {
+    await fetch("/logout", {
+      method: "POST",
+      credentials: "include"
+    });
+    window.location.href = "/login";
+  });
+</script>
+   
+
+</body>
+</html>
+
+
+==> ./project/src/public/login.html <==
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Авторизация</title>
+</head>
+<body>
+    <h2>Login</h2>
+    <!-- action указывает на наш роутер, method обязательно POST -->
+    <form action="/login" method="POST">
+        <input type="text" name="name" placeholder="name" required><br><br>
+        <input type="email" name="email" placeholder="email" required><br><br>
+        <input type="password" name="password" placeholder="password" required>
+        <button type="submit">авторизация</button>
+    </form>
+</body>
+</html>
+ 
+
+==> ./project/src/public/register.html <==
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Регистрация</title>
+</head>
+<body>
+    <h2>User</h2>
+    <!-- action указывает на наш роутер, method обязательно POST -->
+    <form action="/register" method="POST">
+        <input type="text" name="name" placeholder="name" required><br><br>
+        <input type="email" name="email" placeholder="email" required><br><br>
+        <input type="password" name="password" placeholder="password" required>
+        <button type="submit">Отправить в БД</button>
+    </form>
+</body>
+</html>
+
+
+==> ./project/src/public/add.html <==
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Название страницы</title>
+</head>
+<body>
+    <h1>Привет, мир!</h1>
+    <p>Add Page.</p>
+</body>
+</html>
+
+
+
+==> ./project/src/repositories/vacancy.repository.js <==
+const db = require('../config/db');   
+
+module.exports = {
+  async findAll() {
+    const { rows } = await db.query(
+      "SELECT * FROM vacancies ORDER BY created_at DESC"
+    );
+    return rows;
+  },
+
+  async findByUserId(userId) {
+    const { rows } = await db.query(
+      "SELECT * FROM vacancies WHERE user_id = $1 ORDER BY created_at DESC",
+      [userId]
+    );
+    return rows;
+  },
+
+  async findById(id) {
+    const { rows } = await db.query(
+      "SELECT * FROM vacancies WHERE id = $1", [id]
+    );
+    return rows || null;
+  },
+
+  async create({ title, description, company, salary, userId }) {
+    const { rows } = await db.query(
+      `INSERT INTO vacancies (title, description, company, salary, user_id)
+       VALUES ($1, $2, $3, $4, $5) RETURNING *`,
+      [title, description, company, salary, userId]
+    );
+    return rows;
+  },
+
+  async update(id, { title, description, company, salary }) {
+    const { rows } = await db.query(
+      `UPDATE vacancies
+       SET title=$1, description=$2, company=$3, salary=$4
+       WHERE id=$5 RETURNING *`,
+      [title, description, company, salary, id]
+    );
+    return rows || null;
+  },
+
+  async remove(id) {
+    const { rowCount } = await db.query(
+      "DELETE FROM vacancies WHERE id = $1", [id]
+    );
+    return rowCount > 0;
+  },
+};
+
+
+==> ./project/src/repositories/user.repository.js <==
+const pool = require("../config/db");
+
+const toUser = (r) => ({ id: r.id, name: r.name, email: r.email });
+
+module.exports = {
+  async create({ name, email, passwordHash }) {
+    const { rows } = await pool.query(
+      `INSERT INTO users(name, email, password)
+       VALUES($1,$2,$3)
+       RETURNING id, name, email`,
+      [name, email, passwordHash]
+    );
+    return toUser(rows[0]);
+  },
+
+  async findById(id) {
+    const { rows } = await pool.query(
+      `SELECT id, name, email FROM users WHERE id=$1`, [id]
+    );
+    return rows[0] ? toUser(rows[0]) : null;
+  },
+
+  async findByEmail(email) {
+    const { rows } = await pool.query(
+      `SELECT id, name, email, password FROM users WHERE email=$1`, [email]
+    );
+    return rows[0] || null;
+  },
+
+  async update(id, { name, email, passwordHash }) {
+    let rows;
+    if (passwordHash) {
+      ({ rows } = await pool.query(
+        `UPDATE users SET name=$1, email=$2, password=$3
+         WHERE id=$4 RETURNING id, name, email`,
+        [name, email, passwordHash, id]
+      ));
+    } else {
+      ({ rows } = await pool.query(
+        `UPDATE users SET name=$1, email=$2
+         WHERE id=$3 RETURNING id, name, email`,
+        [name, email, id]
+      ));
+    }
+    return rows[0] ? toUser(rows[0]) : null;
+  },
+};
+
+==> ./project/src/repositories/application.repository.js <==
+const db = require("../config/db");
+
+module.exports = {
+  async findByUserAndVacancy(userId, vacancyId) {
+    const { rows } = await db.query(
+      "SELECT * FROM applications WHERE user_id = $1 AND vacancy_id = $2",
+      [userId, vacancyId]
+    );
+    return rows[0] || null;
+  },
+
+  async create({ userId, vacancyId, coverLetter }) {
+    const { rows } = await db.query(
+      `INSERT INTO applications (user_id, vacancy_id, cover_letter)
+       VALUES ($1, $2, $3) RETURNING *`,
+      [userId, vacancyId, coverLetter || ""]
+    );
+    return rows[0];
+  },
+
+  async findByApplicant(userId) {
+    const { rows } = await db.query(
+      `SELECT a.id, a.cover_letter, a.status, a.created_at,
+              v.id AS vacancy_id, v.title, v.company, v.salary
+       FROM applications a
+       JOIN vacancies v ON a.vacancy_id = v.id
+       WHERE a.user_id = $1
+       ORDER BY a.created_at DESC`,
+      [userId]
+    );
+    return rows;
+  },
+
+  async findByVacancy(vacancyId) {
+    const { rows } = await db.query(
+      `SELECT a.id, a.cover_letter, a.status, a.created_at,
+              u.id AS user_id, u.name, u.email
+       FROM applications a
+       JOIN users u ON a.user_id = u.id
+       WHERE a.vacancy_id = $1
+       ORDER BY a.created_at DESC`,
+      [vacancyId]
+    );
+    return rows;
+  },
+};
+
+==> ./project/src/config/init.sql <==
+CREATE TABLE IF NOT EXISTS users (
+  id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  name       TEXT NOT NULL,
+  email      TEXT UNIQUE NOT NULL,
+  password   TEXT NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT now();
+
+CREATE TABLE IF NOT EXISTS vacancies (
+  id          SERIAL PRIMARY KEY,
+  title       TEXT NOT NULL,
+  description TEXT,
+  company     TEXT,
+  salary      TEXT,
+  user_id     BIGINT REFERENCES users(id) ON DELETE CASCADE,
+  created_at  TIMESTAMP DEFAULT NOW()
+);
+
+ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS user_id BIGINT REFERENCES users(id) ON DELETE CASCADE;
+
+CREATE TABLE IF NOT EXISTS applications (
+  id           SERIAL PRIMARY KEY,
+  user_id      BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  vacancy_id   INT NOT NULL REFERENCES vacancies(id) ON DELETE CASCADE,
+  cover_letter TEXT DEFAULT '',
+  status       TEXT DEFAULT 'pending',
+  created_at   TIMESTAMPTZ DEFAULT now(),
+  UNIQUE(user_id, vacancy_id)
+);
+
+==> ./project/src/config/db.js <==
+const {Pool} = require("pg");
+require("dotenv").config();
+
+
+const pool = new Pool({
+    user: process.env.DB_USER,
+    host: process.env.DB_HOST,
+    database: process.env.DB_NAME,
+    password: process.env.DB_PASSWORD,
+    port: process.env.DB_PORT,
+});
+
+
+module.exports = pool;
+
+==> ./project/README.md <==
+# Backend (Аналог hh.ru)
+
+## Как запустить локально
+1. Перейди в папку `project`: `cd project`
+2. Установи зависимости: `npm install`
+3. Создай файл `.env` с настройками своей PostgreSQL базы:
+   ```env
+   DB_USER=postgres
+   DB_HOST=localhost
+   DB_NAME=твое_имя_бд
+   DB_PASSWORD=твой_пароль
+   DB_PORT=5432
+   PORT=3000
+   ```
+4. Накати таблицы в свою БД из файла `project/src/config/init.sql`.
+5. Запусти сервер: `node server.js` (поднимется на `http://localhost:3000`).
+
+---
+
+## Главное правило для фронтенда (Авторизация)
+Авторизация работает на сессиях (cookie `connect.sid`).
+**Во всех `fetch`-запросах обязательно передавай `credentials: "include"`** (в `axios` — `withCredentials: true`), иначе сервер не увидит сессию и вернёт `401`.
+
+### Готовая функция для запросов:
+```js
+const API = "http://localhost:3000";
+
+async function api(url, method = "GET", body = null) {
+  const opts = {
+    method,
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+  };
+  if (body) opts.body = JSON.stringify(body);
+  const res = await fetch(API + url, opts);
+  if (res.status === 204) return null;
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Ошибка сервера");
+  return data;
+}
+```
+
+---
+
+## Все эндпоинты API
+
+### 1. Юзеры и сессия
+* `POST /register` — регистрация. Body: `{ "name": "Иван", "email": "a@b.ru", "password": "123456" }`
+* `POST /login` — вход. Body: `{ "email": "a@b.ru", "password": "123456" }`
+* `POST /logout` — выход.
+* `GET /me` — проверка авторизации. Возвращает `{ "userId": 1 }` или `401`.
+* `PUT /register/:id` — обновить профиль (нужна авторизация, только свой `id`).
+
+### 2. Вакансии
+* `GET /vacancies` — получить все вакансии.
+* `GET /vacancies/:id` — получить одну вакансию.
+* `GET /vacancies/my` — мои созданные вакансии (нужна авторизация).
+* `POST /vacancies` — создать вакансию (нужна авторизация). Body: `{ "title": "...", "description": "...", "company": "...", "salary": "100000" }`
+* `PUT /vacancies/:id` — редактировать вакансию (только автор).
+* `DELETE /vacancies/:id` — удалить вакансию (только автор).
+
+### 3. Отклики
+* `POST /vacancies/:id/apply` — откликнуться на вакансию (нужна авторизация, нельзя на свою). Body: `{ "coverLetter": "Текст..." }`
+* `GET /my-applications` — список вакансий, на которые я откликнулся (нужна авторизация).
+* `GET /vacancies/:id/responses` — список кандидатов, откликнувшихся на мою вакансию (только автор).
+
+==> ./project/server.js <==
+const express = require("express");
+const port = 8080;
+const app = require("./src/app");
+
+app.listen(port, () => {
+  console.log(`Бэкенд запущен: http://localhost:${port}`);
+});
+
+==> ./project/frontend/styles/nullstyle.css <==
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+    font-family: Arial, Helvetica, sans-serif;
+}
+
+button {
+    cursor: pointer;
+    transition: 0.2s cursor;
+}
+==> ./project/frontend/styles/regandlog.css <==
+body {
+    height: 100vh;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    background-color: #ededed;
+}
+
+.form {
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+    background-color: #ffffff;
+    border-radius: 8px;
+    padding: 30px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+
+.header {
+    text-align: center;
+    margin-bottom: 20px;
+}
+
+.input_container {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.input_container * {
+    font-size: 18px;
+}
+
+.input_container input {
+    padding: 5px 10px;
+    border: 1px solid rgba(0, 0, 0, 0.1);
+    outline: none;
+}
+
+.input_container input:focus {
+  box-shadow: 0 0 8px rgba(0, 0, 0, 0.1);
+}
+
+.submit_btn {
+    font-size: 20px;
+    border: none;
+    border-radius: 4px;
+    background-color: rgb(255, 166, 0);
+    padding: 10px;
+    margin-top: 15px;
+    color: white;
+    transition: 0.2s;
+    cursor: pointer;
+    font-weight: bold;
+}
+
+.submit_btn:hover {
+    background-color: rgb(230, 150, 0);
+}
+
+a {
+    text-align: center;
+}
+==> ./project/frontend/styles/home.css <==
+body {
+    background-color: #ededed;
+}
+
+header {
+    background-color: white;
+    width: 100vw;
+    height: 60px;
+    display: flex;
+}
+
+.header-div {
+    margin: auto;
+    width: 70vw;
+    display: flex;
+    gap: 20px;
+    border-radius: 4px;
+    align-items: center;
+}
+
+.logo {
+    width: 50px;
+    height: 50px;
+    display: block;
+}
+
+.user {
+    position: relative;
+}
+
+.user__icon {
+    width: 40px;
+    height: 40px;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding: 5px;
+    background-color: rgb(255, 166, 0);
+    border-radius: 50%;
+}
+
+.user__icon img {
+    width: 100%;
+    height: 100%;
+}
+
+.user__menu {
+    display: none;
+    flex-direction: column;
+    gap: 1px;
+    border-radius: 8px;
+    overflow: hidden;
+    position: absolute;
+    top: 110%;
+    right: 40px;
+    width: 200px;
+    box-shadow: 0 0 4px rgba(0, 0, 0, 0.1);
+    background-color: #f8f8f8;
+    z-index: 5;
+}
+
+.user__menu--active {
+    display: flex;
+}
+
+.user__menu__btn {
+    box-shadow: 0 0 4px rgba(0, 0, 0, 0.1);
+    background-color: #ffffff;
+    border: none;
+}
+
+.user__menu__btn:hover {
+    background-color: rgba(0, 0, 0, 0.05);
+    transition: 0.2s;
+}
+
+.search-container {
+    margin: auto;
+}
+
+#search-input {
+    padding: 5px 10px;
+    border: 1px solid rgba(0, 0, 0, 0.1);
+    border-radius: 8px;
+    outline: none;
+    margin: auto;
+    font-size: 18px;
+}
+
+#search-input:focus {
+  box-shadow: 0 0 8px rgba(0, 0, 0, 0.1);
+}
+
+.vacancies {
+    display: flex;
+    justify-content: center;
+    flex-direction: column;
+    gap: 20px;
+    padding: 20px;
+    align-items: center;
+}
+
+.vacancy {
+    min-width: 300px;
+    max-width: 800px;
+    width: 100%;
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+    background-color: #ffffff;
+    border-radius: 8px;
+    padding: 30px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+
+.home-button {
+    font-size: 15px;
+    border: none;
+    border-radius: 4px;
+    background-color: rgb(255, 166, 0);
+    padding-inline: 20px;
+    padding-block: 10px;
+    color: white;
+    transition: 0.2s;
+    cursor: pointer;
+    font-weight: bold;
+}
+
+.home-button:hover {
+    background-color: rgb(230, 150, 0);
+}
+
+.respond-button {
+    margin-left: auto;
+    margin-top: 15px;
+}
+==> ./project/frontend/scripts/profile.js <==
+const container = document.getElementById("list-container");
+const titleEl = document.getElementById("section-title");
+const params = new URLSearchParams(window.location.search);
+const tab = params.get("tab") || "my-vacancies";
+
+document.getElementById("logout-btn").addEventListener("click", async () => {
+    await fetch("/logout", { method: "POST", credentials: "include" });
+    window.location.href = "/frontend/pages/home.html";
+});
+
+async function loadMyVacancies() {
+    titleEl.textContent = "Мои вакансии";
+    const res = await fetch("/vacancies/my", { credentials: "include" });
+    if (res.status === 401) return window.location.href = "/frontend/pages/login.html";
+    const list = await res.json();
+
+    if (!list.length) {
+        container.innerHTML = "<p>Вы еще не создали ни одной вакансии.</p>";
+        return;
+    }
+
+    container.innerHTML = "";
+    for (const v of list) {
+        const card = document.createElement("div");
+        card.className = "vacancy";
+        card.innerHTML = `
+            <h2 class="vacancy__title">${v.title}</h2>
+            <h4 class="vacancy__company">Компания: <span>${v.company || "—"}</span></h4>
+            <p class="vanancy__salary">Оплата: <span>${v.salary || "не указана"}</span></p>
+            <p class="vanancy__description">Описание: <span>${v.description || ""}</span></p>
+            <div style="display: flex; gap: 10px; margin-top: 10px;">
+                <button class="home-button btn-responses">Посмотреть отклики</button>
+                <button class="home-button btn-delete" style="background: #d9534f;">Удалить</button>
+            </div>
+            <div class="responses-box" style="margin-top: 10px; padding-left: 10px; border-left: 2px solid #ccc;"></div>
+        `;
+
+        card.querySelector(".btn-delete").addEventListener("click", async () => {
+            if (!confirm("Удалить вакансию?")) return;
+            await fetch(`/vacancies/${v.id}`, { method: "DELETE", credentials: "include" });
+            card.remove();
+        });
+
+        card.querySelector(".btn-responses").addEventListener("click", async () => {
+            const box = card.querySelector(".responses-box");
+            const rRes = await fetch(`/vacancies/${v.id}/responses`, { credentials: "include" });
+            const responses = await rRes.json();
+            if (!responses.length) {
+                box.innerHTML = "<p>Откликов пока нет.</p>";
+                return;
+            }
+            box.innerHTML = responses.map(r => `<p>• <b>${r.name || r.email || "Кандидат"}</b> (${r.email || ""}) — статус: ${r.status || "pending"}</p>`).join("");
+        });
+
+        container.append(card);
+    }
+}
+
+async function loadMyApplications() {
+    titleEl.textContent = "Мои отклики";
+    const res = await fetch("/my-applications", { credentials: "include" });
+    if (res.status === 401) return window.location.href = "/frontend/pages/login.html";
+    const list = await res.json();
+
+    if (!list.length) {
+        container.innerHTML = "<p>Вы еще никуда не откликались.</p>";
+        return;
+    }
+
+    container.innerHTML = list.map(a => `
+        <div class="vacancy">
+            <h2 class="vacancy__title">${a.title || "Вакансия #" + a.vacancy_id}</h2>
+            <h4 class="vacancy__company">Компания: <span>${a.company || "—"}</span></h4>
+            <p class="vanancy__salary">Статус отклика: <span>${a.status || "pending"}</span></p>
+        </div>
+    `).join("");
+}
+
+if (tab === "applications") {
+    loadMyApplications();
+} else {
+    loadMyVacancies();
+}
+
+==> ./project/frontend/scripts/add.js <==
+const form = document.querySelector(".form");
+
+form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const formData = new FormData(form);
+    const body = Object.fromEntries(formData.entries());
+
+    try {
+        const res = await fetch("/vacancies", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            body: JSON.stringify(body)
+        });
+        const data = await res.json();
+
+        if (!res.ok) {
+            alert(data.error || "Ошибка при создании вакансии (возможно, нужно войти в аккаунт)");
+            if (res.status === 401) window.location.href = "/frontend/pages/login.html";
+            return;
+        }
+
+        alert("Вакансия опубликована!");
+        window.location.href = "/frontend/pages/home.html";
+    } catch (err) {
+        console.error(err);
+        alert("Ошибка соединения с сервером");
+    }
+});
+
+==> ./project/frontend/scripts/register.js <==
+const API_URL = "";
+const form = document.querySelector(".form");
+
+async function handleSubmit(event) {
+    event.preventDefault();
+    const inputs = form.querySelectorAll("input");
+    const body = {};
+
+    inputs.forEach(input => {
+        body[input.name] = input.value;
+    });
+
+    try {
+        const res = await fetch(`${API_URL}/register`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            body: JSON.stringify(body)
+        });
+
+        const data = await res.json();
+
+        if (!res.ok) {
+            alert(data.error || "Ошибка регистрации");
+            return;
+        }
+
+        window.location.href = "/frontend/pages/home.html";
+    } catch (err) {
+        console.error(err);
+        alert("Ошибка соединения с сервером");
+    }
+}
+
+form.addEventListener("submit", handleSubmit);
+
+==> ./project/frontend/scripts/login.js <==
+const API_URL = "";
+const form = document.querySelector(".form");
+
+async function handleSubmit(event) {
+    event.preventDefault();
+    const inputs = form.querySelectorAll("input");
+    const body = {};
+
+    inputs.forEach(input => {
+        body[input.name] = input.value;
+    });
+
+    try {
+        const res = await fetch(`${API_URL}/login`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            body: JSON.stringify(body)
+        });
+
+        const data = await res.json();
+
+        if (!res.ok) {
+            alert(data.error || "Неверный логин или пароль");
+            return;
+        }
+
+        window.location.href = "/frontend/pages/home.html";
+    } catch (err) {
+        console.error(err);
+        alert("Ошибка соединения с сервером");
+    }
+}
+
+form.addEventListener("submit", handleSubmit);
+
+==> ./project/frontend/scripts/home.js <==
+const API_URL = "";
+
+const vacanciesContainer = document.querySelector(".vacancies");
+const vacancyTemplate = document.querySelector("#vacancy");
+const userContainer = document.querySelector(".user");
+const loginButton = document.querySelector("#login-button");
+const userMenu = document.querySelector(".user__menu");
+const userButton = document.querySelector(".user__icon");
+const searchInput = document.querySelector("#search-input");
+
+async function sendApplication(vacancy) {
+    const user = await getUser();
+    if (!user) {
+        window.location.href = "/frontend/pages/login.html";
+        return;
+    }
+
+    try {
+        const res = await fetch(`${API_URL}/vacancies/${vacancy.id}/apply`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            body: JSON.stringify({})
+        });
+
+        const data = await res.json();
+
+        if (!res.ok) {
+            alert(data.error || "Не удалось отправить отклик");
+            return;
+        }
+
+        alert("Заявка успешно отправлена!");
+    } catch (err) {
+        console.error(err);
+        alert("Ошибка соединения с сервером");
+    }
+}
+
+function renderVacancy(vacancy) {
+    const clone = vacancyTemplate.content.cloneNode(true).querySelector(".vacancy");
+    vacanciesContainer.append(clone);
+
+    clone.querySelector(".vacancy__title").textContent = vacancy.title || "Без названия";
+    clone.querySelector(".vacancy__company span").textContent = vacancy.company || "Не указана";
+    clone.querySelector(".vanancy__salary span").textContent = vacancy.salary || "Не указана";
+    clone.querySelector(".vanancy__description span").textContent = vacancy.description || "";
+    
+    const dateStr = vacancy.created_at 
+        ? new Date(vacancy.created_at).toLocaleDateString("ru-RU") 
+        : "";
+    clone.querySelector(".vanancy__createAT span").textContent = dateStr;
+
+    const applicationBtn = clone.querySelector(".respond-button");
+    applicationBtn.addEventListener("click", () => sendApplication(vacancy));
+}
+
+function showUser(user) {
+    if (user) {
+        loginButton.style.display = "none";
+        userContainer.style.display = "block";
+    } else {
+        userContainer.style.display = "none";
+        loginButton.style.display = "block";
+    }
+}
+
+async function getUser() {
+    try {
+        const res = await fetch(`${API_URL}/me`, { credentials: "include" });
+        if (!res.ok) return null;
+        return await res.json();
+    } catch (err) {
+        return null;
+    }
+}
+
+async function getVacancies() {
+    try {
+        const res = await fetch(`${API_URL}/vacancies`, { credentials: "include" });
+        if (!res.ok) return [];
+        return await res.json();
+    } catch (err) {
+        console.error("Ошибка загрузки вакансий:", err);
+        return [];
+    }
+}
+
+async function init() {
+    const user = await getUser();
+    const vacancies = await getVacancies();
+    vacancies.forEach(renderVacancy);
+    showUser(user);
+}
+
+init();
+
+loginButton.addEventListener("click", () => {
+    window.location.href = "/frontend/pages/login.html";
+});
+
+userButton.addEventListener("click", () => {
+    userMenu.classList.toggle("user__menu--active");
+});
+
+searchInput.addEventListener("input", () => {
+    const cards = vacanciesContainer.children;
+
+    for (let i = 0; i < cards.length; i++) {
+        const tags = cards[i].children;
+        cards[i].style.display = (
+            conformity(tags) ||
+            conformity(tags) ||
+            conformity(tags) ||
+            conformity(tags) ||
+            conformity(tags))
+            ? "flex" : "none";
+    }
+});
+
+function conformity(x) {
+    return x.textContent.toLowerCase().includes(searchInput.value.toLowerCase());
+}
+
+
+
+const menuButtons = document.querySelectorAll(".user__menu__btn");
+if (menuButtons.length >= 3) {
+    menuButtons[0].addEventListener("click", () => window.location.href = "/frontend/pages/profile.html?tab=my-vacancies");
+    menuButtons[1].addEventListener("click", () => window.location.href = "/frontend/pages/add.html");
+    menuButtons[2].addEventListener("click", () => window.location.href = "/frontend/pages/profile.html?tab=applications");
+}
+
+==> ./project/frontend/pages/login.html <==
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Login</title>
+    <link rel="stylesheet" href="/frontend/styles/nullstyle.css">
+    <link rel="stylesheet" href="/frontend/styles/regandlog.css">
+</head>
+<body>
+    <form class="form">
+        <h2 class="header">Вход</h2>
+        <div class="input_container">
+            <label for="email">Почта:</label>
+            <input type="text" name="email">
+        </div>
+        <div class="input_container">
+            <label for="password">Пароль:</label>
+            <input type="text" name="password">
+        </div>
+        <button class="submit_btn">Войти</button>
+        <a href="/frontend/pages/register.html">Регистрация</a>
+    </form>
+    <script src="/frontend/scripts/login.js"></script>
+</body>
+</html>
+==> ./project/frontend/pages/profile.html <==
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Личный кабинет</title>
+    <link rel="stylesheet" href="/frontend/styles/nullstyle.css">
+    <link rel="stylesheet" href="/frontend/styles/home.css">
+</head>
+<body>
+    <header>
+        <div class="header-div">
+            <a href="/frontend/pages/home.html">
+                <img src="/frontend/assets/img/logo.png" alt="логотип" class="logo">
+            </a>
+            <div style="display: flex; gap: 10px;">
+                <button class="home-button" onclick="window.location.href='/frontend/pages/home.html'">На главную</button>
+                <button class="home-button" onclick="window.location.href='/frontend/pages/add.html'">+ Вакансия</button>
+                <button class="home-button" id="logout-btn" style="background: #d9534f;">Выйти</button>
+            </div>
+        </div>
+    </header>
+
+    <main style="max-width: 900px; margin: 20px auto; padding: 0 15px;">
+        <h2 id="section-title" style="font-size: 24px; margin-bottom: 20px; font-weight: bold;">Мои вакансии</h2>
+        <div class="vacancies" id="list-container"></div>
+    </main>
+
+    <script src="/frontend/scripts/profile.js"></script>
+</body>
+</html>
+
+==> ./project/frontend/pages/register.html <==
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Register</title>
+    <link rel="stylesheet" href="/frontend/styles/nullstyle.css">
+    <link rel="stylesheet" href="/frontend/styles/regandlog.css">
+</head>
+<body>
+    <form class="form">
+        <h2 class="header">Регистрация</h2>
+        <div class="input_container">
+            <label for="email">Почта:</label>
+            <input type="text" name="email">
+        </div>
+        <div class="input_container">
+            <label for="name">Имя:</label>
+            <input type="text" name="name">
+        </div>
+        <div class="input_container">
+            <label for="password">Пароль:</label>
+            <input type="text" name="password">
+        </div>
+        <button class="submit_btn">Зарегистрироваться</button>
+        <a href="/frontend/pages/login.html">Авторизация</a>
+    </form>
+    <script src="/frontend/scripts/register.js"></script>
+</body>
+</html>
+==> ./project/frontend/pages/add.html <==
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Создать вакансию</title>
+    <link rel="stylesheet" href="/frontend/styles/nullstyle.css">
+    <link rel="stylesheet" href="/frontend/styles/regandlog.css">
+</head>
+<body>
+    <form class="form" style="max-width: 500px; width: 90%;">
+        <h2 class="header">Новая вакансия</h2>
+        <div class="input_container">
+            <label for="title">Должность (название):</label>
+            <input type="text" name="title" required placeholder="Например: Frontend Developer">
+        </div>
+        <div class="input_container">
+            <label for="company">Компания:</label>
+            <input type="text" name="company" required placeholder="ООО Рога и копыта">
+        </div>
+        <div class="input_container">
+            <label for="salary">Зарплата:</label>
+            <input type="text" name="salary" placeholder="от 100 000 руб.">
+        </div>
+        <div class="input_container">
+            <label for="description">Описание:</label>
+            <textarea name="description" rows="4" style="width: 100%; border: 1px solid #ccc; border-radius: 5px; padding: 8px; resize: vertical;"></textarea>
+        </div>
+        <button class="submit_btn" type="submit">Опубликовать</button>
+        <a href="/frontend/pages/home.html">← На главную</a>
+    </form>
+    <script src="/frontend/scripts/add.js"></script>
+</body>
+</html>
+
+==> ./project/frontend/pages/home.html <==
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Home</title>
+    <link rel="stylesheet" href="/frontend/styles/nullstyle.css">
+    <link rel="stylesheet" href="/frontend/styles/home.css">
+</head>
+<body>
+    <header>
+        <div class="header-div">
+            <a href="">
+                <img src="/frontend/assets/img/logo.png" alt="логотип" class="logo">
+            </a>
+            <div class="search-container">
+                <input type="text" name="" id="search-input">
+            </div>
+            <div class="user-container">
+                <button class="home-button" id="login-button">Войти</button>
+                <div class="user">
+                    <button class="user__icon">
+                        <img src="/frontend/assets/img/user-round.svg" alt="Аватарка">
+                    </button>
+                    <div class="user__menu">
+                        <button class="user__menu__btn">Мои вакансии</button>
+                        <button class="user__menu__btn">Создать вакансию</button>
+                        <button class="user__menu__btn">Список откликов</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <main>
+        <div class="vacancies">
+
+        </div>
+    </main>
+
+    <footer></footer>
+
+    <template id="vacancy">
+        <div class="vacancy">
+            <h2 class="vacancy__title">Fullstack Developer</h2>
+            <h4 class="vacancy__company">Компания: <span>ООО Рога и копыта</span></h4>
+            <p class="vanancy__salary">Оплата: <span>не указана</span></p>
+            <p class="vanancy__description">Описание <span>вакансии:</span></p>
+            <p class="vanancy__createAT">Дата публикации: <span>26.11.2026</span></p>
+            <button class="home-button respond-button">Откликнуться</button>
+        </div>
+    </template>
+
+    <script src="/frontend/scripts/home.js"></script>
+</body>
+</html>
+==> ./project/frontend/assets/img/logo.png <==
+�PNG
+
+   IHDR   <   <   ")@   sRGB ���   gAMA  ���a   �PLTE����������ޣ�ܟ������������p��4��,��H��t�������T���� �ԇ�����\������|�����<��0����֋�ۛ��D�� �������`��d�����Ӄ�ؓ�ڗ������(�׏��x����8����L�����������$��h�������������l��@��X�ߧ��P�ɛ   	pHYs  �  �j։	  {IDATHK�[["1�E��)�A���( ����Wm�}i)��>�W{�{cS��IJ���Kfo?{p��'���q闪!'���J��]�5������h4�ci���d����Jι�r�a�FG]��f�w�FǕ:��:u�D!+��"7;q	���l�����6���rV]�T�-�fOU6�N��<���{�r�Es��D1�>�i�y�jy�ޝ�݉��g���5�-�7Q5���>CI�sK�_E1�X5~k�FQ	:�E��,3x��)�D����A�?���X���K�� E��� �=�̣�q� �C.@�4f�"�DO~�=d+��|��X�D�\l�^�����Z���1D2ւx$bP�Q3y� vω��3�X	K(F���}����d�^�
+a�$17�=(D�w�0hO1�W�IbMn���"p��a09����Z$����Jưh��8^R#�n�Gn�J�#��v���Q���iP^Ѿ� ��K�-Q/0ٜa������urk *��{��9ͭ��[����c(i^��L|�ac���
+j$@��M<7��1��°v��!�\h��f�L�ؽdܙ�M�L��lg����Ĥ�d���AY�$��CU�g� �d����R܏�w��e;66��g��#3c=g�;fp k��KMw*eIɚߟ�Y'(f�N�j>���[����e{$x`w�C]xpuЫ �A��fO��aY�^u�0�bc�z�?咵U4U/������{�8Z;��AF�X�i�p����K�M�=O}��>k=f�������k�X�Z�ʸԪu֯��]��B��`6|��4+s5|d��d�G�[$Z�6���FE��ĩw�KL����޹W�|���*�ꭥ޾���g?����߉�?��v��,k    IEND�B`�
+==> ./project/frontend/assets/img/user-round.svg <==
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-user-round preview-icon"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></svg>
+==> ./project/cookies.txt <==
+# Netscape HTTP Cookie File
+# https://curl.se/docs/http-cookies.html
+# This file was generated by libcurl! Edit at your own risk.
+
+
+==> ./project/frontend-server.js <==
+const express = require("express");
+const path = require("path");
+const http = require("http");
+
+const app = express();
+const port = 5500;
+
+app.use("/frontend", express.static(path.join(__dirname, "frontend")));
+app.get("/", (req, res) => res.redirect("/frontend/pages/home.html"));
+
+// Проксируем все API-запросы на бэкенд (порт 8080), чтобы куки сессии сохранялись
+app.use((req, res) => {
+  const proxyReq = http.request({
+    hostname: "localhost",
+    port: 8080,
+    path: req.url,
+    method: req.method,
+    headers: req.headers
+  }, (proxyRes) => {
+    res.writeHead(proxyRes.statusCode, proxyRes.headers);
+    proxyRes.pipe(res);
+  });
+  req.pipe(proxyReq);
+});
+
+app.listen(port, () => console.log(`Фронтенд запущен: http://localhost:${port}`));
+
+==> ./project.txt <==
+==> ./README.md <==
+# Backend (Аналог hh.ru)
+
+## Как запустить локально
+1. Перейди в папку `project`: `cd project`
+2. Установи зависимости: `npm install`
+3. Создай файл `.env` с настройками своей PostgreSQL базы:
+   ```env
+   DB_USER=postgres
+   DB_HOST=localhost
+   DB_NAME=твое_имя_бд
+   DB_PASSWORD=твой_пароль
+   DB_PORT=5432
+   PORT=3000
+   ```
+4. Накати таблицы в свою БД из файла `project/src/config/init.sql`.
+5. Запусти сервер: `node server.js` (поднимется на `http://localhost:3000`).
+
+---
+
+## Главное правило для фронтенда (Авторизация)
+Авторизация работает на сессиях (cookie `connect.sid`).
+**Во всех `fetch`-запросах обязательно передавай `credentials: "include"`** (в `axios` — `withCredentials: true`), иначе сервер не увидит сессию и вернёт `401`.
+
+### Готовая функция для запросов:
+```js
+const API = "http://localhost:3000";
+
+async function api(url, method = "GET", body = null) {
+  const opts = {
+    method,
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+  };
+  if (body) opts.body = JSON.stringify(body);
+  const res = await fetch(API + url, opts);
+  if (res.status === 204) return null;
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Ошибка сервера");
+  return data;
+}
+```
+
+---
+
+## Все эндпоинты API
+
+### 1. Юзеры и сессия
+* `POST /register` — регистрация. Body: `{ "name": "Иван", "email": "a@b.ru", "password": "123456" }`
+* `POST /login` — вход. Body: `{ "email": "a@b.ru", "password": "123456" }`
+* `POST /logout` — выход.
+* `GET /me` — проверка авторизации. Возвращает `{ "userId": 1 }` или `401`.
+* `PUT /register/:id` — обновить профиль (нужна авторизация, только свой `id`).
+
+### 2. Вакансии
+* `GET /vacancies` — получить все вакансии.
+* `GET /vacancies/:id` — получить одну вакансию.
+* `GET /vacancies/my` — мои созданные вакансии (нужна авторизация).
+* `POST /vacancies` — создать вакансию (нужна авторизация). Body: `{ "title": "...", "description": "...", "company": "...", "salary": "100000" }`
+* `PUT /vacancies/:id` — редактировать вакансию (только автор).
+* `DELETE /vacancies/:id` — удалить вакансию (только автор).
+
+### 3. Отклики
+* `POST /vacancies/:id/apply` — откликнуться на вакансию (нужна авторизация, нельзя на свою). Body: `{ "coverLetter": "Текст..." }`
+* `GET /my-applications` — список вакансий, на которые я откликнулся (нужна авторизация).
+* `GET /vacancies/:id/responses` — список кандидатов, откликнувшихся на мою вакансию (только автор).
+
+==> ./project/package.json <==
+{
+  "dependencies": {
+    "bcrypt": "^6.0.0",
+    "cors": "^2.8.6",
+    "dotenv": "^18.0.9",
+    "express": "^5.3.0",
+    "express-session": "^1.19.0",
+    "jsonwebtoken": "^9.0.3",
+    "pg": "^8.23.1"
+  }
+}
+
+==> ./project/docker-compose.yml <==
+services:
+  db:
+    image: postgres:17-alpine
+    container_name: opensor_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: opensor
+      POSTGRES_PASSWORD: opensor
+      POSTGRES_DB: opensor
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./src/config/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U opensor -d opensor"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pgdata:
+
+==> ./project/src/services/application.service.js <==
+const appRepo = require("../repositories/application.repository");
+const vacancyRepo = require("../repositories/vacancy.repository");
+
+const httpError = (status, message) =>
+  Object.assign(new Error(message), { status });
+
+module.exports = {
+  async apply(userId, vacancyId, { coverLetter }) {
+    const vacancy = await vacancyRepo.findById(vacancyId);
+    if (!vacancy) throw httpError(404, "Vacancy not found");
+
+    if (String(vacancy.user_id) === String(userId)) {
+      throw httpError(400, "Cannot apply to your own vacancy");
+    }
+
+    const already = await appRepo.findByUserAndVacancy(userId, vacancyId);
+    if (already) throw httpError(409, "Already applied");
+
+    return appRepo.create({ userId, vacancyId, coverLetter });
+  },
+
+  async getMyApplications(userId) {
+    return appRepo.findByApplicant(userId);
+  },
+
+  async getVacancyResponses(ownerId, vacancyId) {
+    const vacancy = await vacancyRepo.findById(vacancyId);
+    if (!vacancy) throw httpError(404, "Vacancy not found");
+    if (String(vacancy.user_id) !== String(ownerId)) {
+      throw httpError(403, "Forbidden");
+    }
+    return appRepo.findByVacancy(vacancyId);
+  },
+};
+
+==> ./project/src/services/vacancy.service.js <==
+const repo = require("../repositories/vacancy.repository");
+
+const httpError = (status, message) =>
+  Object.assign(new Error(message), { status });
+
+module.exports = {
+  async list() {
+    return repo.findAll();
+  },
+
+  async listByUser(userId) {
+    return repo.findByUserId(userId);
+  },
+
+  async get(id) {
+    const v = await repo.findById(id);
+    if (!v) throw httpError(404, "Not found");
+    return v;
+  },
+
+  async create(userId, dto) {
+    this.validate(dto);
+    return repo.create({ ...dto, userId });
+  },
+
+  async update(userId, id, dto) {
+    this.validate(dto);
+    const existing = await repo.findById(id);
+    if (!existing) throw httpError(404, "Not found");
+    if (String(existing.user_id) !== String(userId)) {
+      throw httpError(403, "Forbidden");
+    }
+    return repo.update(id, dto);
+  },
+
+  async remove(userId, id) {
+    const existing = await repo.findById(id);
+    if (!existing) throw httpError(404, "Not found");
+    if (String(existing.user_id) !== String(userId)) {
+      throw httpError(403, "Forbidden");
+    }
+    await repo.remove(id);
+  },
+
+  validate({ title, salary }) {
+    if (!title || typeof title !== "string" || title.trim() === "") {
+      throw httpError(400, "title is required");
+    }
+    if (title.length > 200) {
+      throw httpError(400, "title too long");
+    }
+    if (salary !== undefined && salary !== null && salary !== "" && Number(salary) < 0) {
+      throw httpError(400, "salary must be non-negative");
+    }
+  },
+};
+
+
+==> ./project/src/services/user.service.js <==
+const bcrypt = require("bcrypt");
+const repo = require("../repositories/user.repository");
+
+const httpError = (status, message) =>
+  Object.assign(new Error(message), { status });
+
+module.exports = {
+  async register({ name, email, password }) {
+    if (!name || !email || !password) throw httpError(400, "name, email, password required");
+    if (password.length < 6) throw httpError(400, "password too short");
+
+    const existing = await repo.findByEmail(email);
+    if (existing) throw httpError(409, "email already used");
+
+    const passwordHash = await bcrypt.hash(password, 8);
+    return repo.create({ name, email, passwordHash });
+  },
+
+  async login({ email, password }) {
+    const user = await repo.findByEmail(email);
+    if (!user) throw httpError(400, "Invalid credentials");
+    const ok = await bcrypt.compare(password, user.password);
+    if (!ok) throw httpError(400, "Invalid credentials");
+    return { id: user.id, name: user.name, email: user.email };
+  },
+
+  async update(currentUserId, targetId, { name, email, password }) {
+    if (String(currentUserId) !== String(targetId)) throw httpError(403, "Forbidden");
+    const passwordHash = password ? await bcrypt.hash(password, 8) : null;
+    const updated = await repo.update(targetId, { name, email, passwordHash });
+    if (!updated) throw httpError(404, "Not found");
+    return updated;
+  },
+};
+
+==> ./project/src/app.js <==
+const express = require("express");
+const path = require("path");
+const cors = require("cors");
+const session = require("express-session");
+const app = express();
+
+app.use(cors({
+  origin: true,
+  credentials: true,
+}));
+
+app.use(express.json());
+app.use(express.urlencoded({ extended: true }));
+app.use(express.static(path.join(__dirname, "public")));
+
+app.use(session({
+  secret: "jist_key_for_my_site",
+  resave: false,
+  saveUninitialized: false,
+  cookie: { maxAge: 9000000, secure: false },
+}));
+
+const Router_user = require("./routers/router_user.js");
+const Router_vacancies = require("./routers/router_vacancies.js");
+
+app.use("/", Router_user);
+app.use("/", Router_vacancies);
+
+app.use((err, req, res, next) => {
+  console.error(err);
+  const status = err.status || 500;
+  const message = err.message || "Internal Server Error";
+  res.status(status).json({ error: message });
+});
+
+module.exports = app;
+
+==> ./project/src/middlewares/requireAuth.js <==
+module.exports = {
+  apiAuth(req, res, next) {
+    if (!req.session?.userId) {
+      return res.status(401).json({ error: "Unauthorized" });
+    }
+    next();
+  },
+
+  pageAuth(req, res, next) {
+    if (!req.session?.userId) {
+      return res.redirect("/login");
+    }
+    next();
+  },
+};
+
+==> ./project/src/controllers/vacancy_controller.js <==
+const svc = require("../services/vacancy.service");
+
+module.exports = {
+  async getAll(req, res, next) {
+    try {
+      res.json(await svc.list());
+    } catch (e) { next(e); }
+  },
+
+  async getMy(req, res, next) {
+    try {
+      res.json(await svc.listByUser(req.session.userId));
+    } catch (e) { next(e); }
+  },
+
+  async getOne(req, res, next) {
+    try {
+      res.json(await svc.get(req.params.id));
+    } catch (e) { next(e); }
+  },
+
+  async create(req, res, next) {
+    try {
+      const v = await svc.create(req.session.userId, req.body);
+      res.status(201).json(v);
+    } catch (e) { next(e); }
+  },
+
+  async update(req, res, next) {
+    try {
+      const v = await svc.update(req.session.userId, req.params.id, req.body);
+      res.json(v);
+    } catch (e) { next(e); }
+  },
+
+  async remove(req, res, next) {
+    try {
+      await svc.remove(req.session.userId, req.params.id);
+      res.status(204).end();
+    } catch (e) { next(e); }
+  },
+};
+
+
+==> ./project/src/controllers/application_controller.js <==
+const svc = require("../services/application.service");
+
+module.exports = {
+  async apply(req, res, next) {
+    try {
+      const app = await svc.apply(req.session.userId, req.params.id, req.body);
+      res.status(201).json(app);
+    } catch (e) { next(e); }
+  },
+
+  async myApplications(req, res, next) {
+    try {
+      res.json(await svc.getMyApplications(req.session.userId));
+    } catch (e) { next(e); }
+  },
+
+  async vacancyResponses(req, res, next) {
+    try {
+      res.json(await svc.getVacancyResponses(req.session.userId, req.params.id));
+    } catch (e) { next(e); }
+  },
+};
+
+==> ./project/src/controllers/user_controller.js <==
+const svc = require("../services/user.service");
+
+exports.createUser = async (req, res, next) => {
+  try {
+    const user = await svc.register(req.body);
+    req.session.userId = user.id;
+    res.status(201).json(user);
+  } catch (e) { next(e); }
+};
+
+exports.loginUser = async (req, res, next) => {
+  try {
+    const user = await svc.login(req.body);
+    req.session.userId = user.id;
+    res.status(200).json({ message: "Success", user });
+  } catch (e) { next(e); }
+};
+
+exports.updateUser = async (req, res, next) => {
+  try {
+    if (!req.session?.userId) return res.status(401).json({ error: "unauthorized" });
+    const user = await svc.update(req.session.userId, req.params.id, req.body);
+    res.status(200).json(user);
+  } catch (e) { next(e); }
+};
+
+exports.logoutUser = (req, res) => {
+  if (!req.session) return res.status(200).json({ message: "Logged out" });
+  req.session.destroy((err) => {
+    if (err) return res.status(500).json({ error: "internal" });
+    res.clearCookie("connect.sid");
+    res.status(200).json({ message: "Logged out" });
+  });
+};
+
+==> ./project/src/routers/router_vacancies.js <==
+const express = require("express");
+const router = express.Router();
+const { apiAuth } = require("../middlewares/requireAuth");
+
+const { getAll, getMy, getOne, create, remove, update } = require("../controllers/vacancy_controller");
+const { apply, myApplications, vacancyResponses } = require("../controllers/application_controller");
+
+// Вакансии
+router.get("/vacancies", getAll);
+router.get("/vacancies/my", apiAuth, getMy);
+router.get("/vacancies/:id", getOne);
+router.post("/vacancies", apiAuth, create);
+router.put("/vacancies/:id", apiAuth, update);
+router.delete("/vacancies/:id", apiAuth, remove);
+
+// Отклики
+router.post("/vacancies/:id/apply", apiAuth, apply);
+router.get("/vacancies/:id/responses", apiAuth, vacancyResponses);
+router.get("/my-applications", apiAuth, myApplications);
+
+module.exports = router;
+
+
+==> ./project/src/routers/router_user.js <==
+const express = require("express");
+const path = require("path");
+const router = express.Router();
+
+
+const {createUser, loginUser, updateUser, logoutUser} = require("../controllers/user_controller");
+
+router.get("/", (req, resp) => {
+    resp.send("First Page (/)");
+});
+
+router.get("/main", (req, resp) => {
+    resp.sendFile(path.join(__dirname, "..", "public", "main.html"));
+});
+
+router.get("/add", (req, resp) => {
+    resp.sendFile(path.join(__dirname, "..",  "public", "add.html"));
+});
+
+
+
+router.get("/register", (req, resp) => {
+    resp.sendFile(path.join(__dirname, "..", "public", "register.html"));
+});
+
+
+router.get("/login", (req, resp) => {
+    resp.sendFile(path.join(__dirname, "..", "public", "login.html")); 
+});
+
+router.get("/user", (req, resp) => {
+    resp.sendFile(path.join(__dirname, "..", "public", "user.html"));
+}); 
+
+
+
+
+router.post("/register", createUser);
+router.put("/register/:id", updateUser);
+router.post("/login", loginUser);
+router.post("/logout", logoutUser);
+
+
+
+router.get("/me", (req, resp) => {
+  if (!req.session.userId) return resp.status(401).json({ error: "no auth" });
+  resp.json({ userId: req.session.userId });
+});
+
+
+module.exports = router;
+
+==> ./project/src/public/main.html <==
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Название страницы</title>
+</head>
+<body>
+    <h1>Привет, мир!</h1>
+    <p>Это моя первая HTML-страница.</p>
+</body>
+</html>
+
+
+==> ./project/src/public/user.html <==
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Регистрация</title>
+</head>
+<body>
+    <h2>User</h2>
+
+   
+<button id="logoutBtn">Выйти</button>
+
+<script>
+  document.getElementById("logoutBtn").addEventListener("click", async () => {
+    await fetch("/logout", {
+      method: "POST",
+      credentials: "include"
+    });
+    window.location.href = "/login";
+  });
+</script>
+   
+
+</body>
+</html>
+
+
+==> ./project/src/public/login.html <==
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Авторизация</title>
+</head>
+<body>
+    <h2>Login</h2>
+    <!-- action указывает на наш роутер, method обязательно POST -->
+    <form action="/login" method="POST">
+        <input type="text" name="name" placeholder="name" required><br><br>
+        <input type="email" name="email" placeholder="email" required><br><br>
+        <input type="password" name="password" placeholder="password" required>
+        <button type="submit">авторизация</button>
+    </form>
+</body>
+</html>
+ 
+
+==> ./project/src/public/register.html <==
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <title>Регистрация</title>
+</head>
+<body>
+    <h2>User</h2>
+    <!-- action указывает на наш роутер, method обязательно POST -->
+    <form action="/register" method="POST">
+        <input type="text" name="name" placeholder="name" required><br><br>
+        <input type="email" name="email" placeholder="email" required><br><br>
+        <input type="password" name="password" placeholder="password" required>
+        <button type="submit">Отправить в БД</button>
+    </form>
+</body>
+</html>
+
+
+==> ./project/src/public/add.html <==
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Название страницы</title>
+</head>
+<body>
+    <h1>Привет, мир!</h1>
+    <p>Add Page.</p>
+</body>
+</html>
+
+
+
+==> ./project/src/repositories/vacancy.repository.js <==
+const db = require('../config/db');   
+
+module.exports = {
+  async findAll() {
+    const { rows } = await db.query(
+      "SELECT * FROM vacancies ORDER BY created_at DESC"
+    );
+    return rows;
+  },
+
+  async findByUserId(userId) {
+    const { rows } = await db.query(
+      "SELECT * FROM vacancies WHERE user_id = $1 ORDER BY created_at DESC",
+      [userId]
+    );
+    return rows;
+  },
+
+  async findById(id) {
+    const { rows } = await db.query(
+      "SELECT * FROM vacancies WHERE id = $1", [id]
+    );
+    return rows || null;
+  },
+
+  async create({ title, description, company, salary, userId }) {
+    const { rows } = await db.query(
+      `INSERT INTO vacancies (title, description, company, salary, user_id)
+       VALUES ($1, $2, $3, $4, $5) RETURNING *`,
+      [title, description, company, salary, userId]
+    );
+    return rows;
+  },
+
+  async update(id, { title, description, company, salary }) {
+    const { rows } = await db.query(
+      `UPDATE vacancies
+       SET title=$1, description=$2, company=$3, salary=$4
+       WHERE id=$5 RETURNING *`,
+      [title, description, company, salary, id]
+    );
+    return rows || null;
+  },
+
+  async remove(id) {
+    const { rowCount } = await db.query(
+      "DELETE FROM vacancies WHERE id = $1", [id]
+    );
+    return rowCount > 0;
+  },
+};
+
+
+==> ./project/src/repositories/user.repository.js <==
+const pool = require("../config/db");
+
+const toUser = (r) => ({ id: r.id, name: r.name, email: r.email });
+
+module.exports = {
+  async create({ name, email, passwordHash }) {
+    const { rows } = await pool.query(
+      `INSERT INTO users(name, email, password)
+       VALUES($1,$2,$3)
+       RETURNING id, name, email`,
+      [name, email, passwordHash]
+    );
+    return toUser(rows[0]);
+  },
+
+  async findById(id) {
+    const { rows } = await pool.query(
+      `SELECT id, name, email FROM users WHERE id=$1`, [id]
+    );
+    return rows[0] ? toUser(rows[0]) : null;
+  },
+
+  async findByEmail(email) {
+    const { rows } = await pool.query(
+      `SELECT id, name, email, password FROM users WHERE email=$1`, [email]
+    );
+    return rows[0] || null;
+  },
+
+  async update(id, { name, email, passwordHash }) {
+    let rows;
+    if (passwordHash) {
+      ({ rows } = await pool.query(
+        `UPDATE users SET name=$1, email=$2, password=$3
+         WHERE id=$4 RETURNING id, name, email`,
+        [name, email, passwordHash, id]
+      ));
+    } else {
+      ({ rows } = await pool.query(
+        `UPDATE users SET name=$1, email=$2
+         WHERE id=$3 RETURNING id, name, email`,
+        [name, email, id]
+      ));
+    }
+    return rows[0] ? toUser(rows[0]) : null;
+  },
+};
+
+==> ./project/src/repositories/application.repository.js <==
+const db = require("../config/db");
+
+module.exports = {
+  async findByUserAndVacancy(userId, vacancyId) {
+    const { rows } = await db.query(
+      "SELECT * FROM applications WHERE user_id = $1 AND vacancy_id = $2",
+      [userId, vacancyId]
+    );
+    return rows[0] || null;
+  },
+
+  async create({ userId, vacancyId, coverLetter }) {
+    const { rows } = await db.query(
+      `INSERT INTO applications (user_id, vacancy_id, cover_letter)
+       VALUES ($1, $2, $3) RETURNING *`,
+      [userId, vacancyId, coverLetter || ""]
+    );
+    return rows[0];
+  },
+
+  async findByApplicant(userId) {
+    const { rows } = await db.query(
+      `SELECT a.id, a.cover_letter, a.status, a.created_at,
+              v.id AS vacancy_id, v.title, v.company, v.salary
+       FROM applications a
+       JOIN vacancies v ON a.vacancy_id = v.id
+       WHERE a.user_id = $1
+       ORDER BY a.created_at DESC`,
+      [userId]
+    );
+    return rows;
+  },
+
+  async findByVacancy(vacancyId) {
+    const { rows } = await db.query(
+      `SELECT a.id, a.cover_letter, a.status, a.created_at,
+              u.id AS user_id, u.name, u.email
+       FROM applications a
+       JOIN users u ON a.user_id = u.id
+       WHERE a.vacancy_id = $1
+       ORDER BY a.created_at DESC`,
+      [vacancyId]
+    );
+    return rows;
+  },
+};
+
+==> ./project/src/config/init.sql <==
+CREATE TABLE IF NOT EXISTS users (
+  id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  name       TEXT NOT NULL,
+  email      TEXT UNIQUE NOT NULL,
+  password   TEXT NOT NULL,
+  created_at TIMESTAMPTZ DEFAULT now()
+);
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT now();
+
+CREATE TABLE IF NOT EXISTS vacancies (
+  id          SERIAL PRIMARY KEY,
+  title       TEXT NOT NULL,
+  description TEXT,
+  company     TEXT,
+  salary      TEXT,
+  user_id     BIGINT REFERENCES users(id) ON DELETE CASCADE,
+  created_at  TIMESTAMP DEFAULT NOW()
+);
+
+ALTER TABLE vacancies ADD COLUMN IF NOT EXISTS user_id BIGINT REFERENCES users(id) ON DELETE CASCADE;
+
+CREATE TABLE IF NOT EXISTS applications (
+  id           SERIAL PRIMARY KEY,
+  user_id      BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  vacancy_id   INT NOT NULL REFERENCES vacancies(id) ON DELETE CASCADE,
+  cover_letter TEXT DEFAULT '',
+  status       TEXT DEFAULT 'pending',
+  created_at   TIMESTAMPTZ DEFAULT now(),
+  UNIQUE(user_id, vacancy_id)
+);
+
+==> ./project/src/config/db.js <==
+const {Pool} = require("pg");
+require("dotenv").config();
+
+
+const pool = new Pool({
+    user: process.env.DB_USER,
+    host: process.env.DB_HOST,
+    database: process.env.DB_NAME,
+    password: process.env.DB_PASSWORD,
+    port: process.env.DB_PORT,
+});
+
+
+module.exports = pool;
+
+==> ./project/README.md <==
+# Backend (Аналог hh.ru)
+
+## Как запустить локально
+1. Перейди в папку `project`: `cd project`
+2. Установи зависимости: `npm install`
+3. Создай файл `.env` с настройками своей PostgreSQL базы:
+   ```env
+   DB_USER=postgres
+   DB_HOST=localhost
+   DB_NAME=твое_имя_бд
+   DB_PASSWORD=твой_пароль
+   DB_PORT=5432
+   PORT=3000
+   ```
+4. Накати таблицы в свою БД из файла `project/src/config/init.sql`.
+5. Запусти сервер: `node server.js` (поднимется на `http://localhost:3000`).
+
+---
+
+## Главное правило для фронтенда (Авторизация)
+Авторизация работает на сессиях (cookie `connect.sid`).
+**Во всех `fetch`-запросах обязательно передавай `credentials: "include"`** (в `axios` — `withCredentials: true`), иначе сервер не увидит сессию и вернёт `401`.
+
+### Готовая функция для запросов:
+```js
+const API = "http://localhost:3000";
+
+async function api(url, method = "GET", body = null) {
+  const opts = {
+    method,
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+  };
+  if (body) opts.body = JSON.stringify(body);
+  const res = await fetch(API + url, opts);
+  if (res.status === 204) return null;
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Ошибка сервера");
+  return data;
+}
+```
+
+---
+
+## Все эндпоинты API
+
+### 1. Юзеры и сессия
+* `POST /register` — регистрация. Body: `{ "name": "Иван", "email": "a@b.ru", "password": "123456" }`
+* `POST /login` — вход. Body: `{ "email": "a@b.ru", "password": "123456" }`
+* `POST /logout` — выход.
+* `GET /me` — проверка авторизации. Возвращает `{ "userId": 1 }` или `401`.
+* `PUT /register/:id` — обновить профиль (нужна авторизация, только свой `id`).
+
+### 2. Вакансии
+* `GET /vacancies` — получить все вакансии.
+* `GET /vacancies/:id` — получить одну вакансию.
+* `GET /vacancies/my` — мои созданные вакансии (нужна авторизация).
+* `POST /vacancies` — создать вакансию (нужна авторизация). Body: `{ "title": "...", "description": "...", "company": "...", "salary": "100000" }`
+* `PUT /vacancies/:id` — редактировать вакансию (только автор).
+* `DELETE /vacancies/:id` — удалить вакансию (только автор).
+
+### 3. Отклики
+* `POST /vacancies/:id/apply` — откликнуться на вакансию (нужна авторизация, нельзя на свою). Body: `{ "coverLetter": "Текст..." }`
+* `GET /my-applications` — список вакансий, на которые я откликнулся (нужна авторизация).
+* `GET /vacancies/:id/responses` — список кандидатов, откликнувшихся на мою вакансию (только автор).
+
+==> ./project/server.js <==
+const express = require("express");
+const port = 8080;
+const app = require("./src/app");
+
+app.listen(port, () => {
+  console.log(`Бэкенд запущен: http://localhost:${port}`);
+});
+
+==> ./project/frontend/styles/nullstyle.css <==
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+    font-family: Arial, Helvetica, sans-serif;
+}
+
+button {
+    cursor: pointer;
+    transition: 0.2s cursor;
+}
+==> ./project/frontend/styles/regandlog.css <==
+body {
+    height: 100vh;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    background-color: #ededed;
+}
+
+.form {
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+    background-color: #ffffff;
+    border-radius: 8px;
+    padding: 30px;
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+
+.header {
+    text-align: center;
+    margin-bottom: 20px;
+}
+
+.input_container {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.input_container * {
+    font-size: 18px;
+}
+
+.input_container input {
+    padding: 5px 10px;
+    border: 1px solid rgba(0, 0, 0, 0.1);
+    outline: none;
+}
+
+.input_container input:focus {
+  box-shadow: 0 0 8px rgba(0, 0, 0, 0.1);
+}
+
+.submit_btn {
+    font-size: 20px;
+    border: none;
+    border-radius: 4px;
+    background-color: rgb(255, 166, 0);
+    padding: 10px;
+    margin-top: 15px;
+    color: white;
+    transition: 0.2s;
+    cursor: pointer;
+    font-weight: bold;
+}
+
+.submit_btn:hover {
+    background-color: rgb(230, 150, 0);
+}
+
+a {
+    text-align: center;
+}
+==> ./project/frontend/styles/home.css <==
+body {
+    background-color: #ededed;
+}
+
+header {
+    background-color: white;
+    width: 100vw;
+    height: 60px;
+    display: flex;
+}
+
+.header-div {
+    margin: auto;
+    width: 70vw;
+    display: flex;
+    gap: 20px;
+    border-radius: 4px;
+    align-items: center;
+}
+
+.logo {
+    width: 50px;
+    height: 50px;
+    display: block;
+}
+
+.user {
+    position: relative;
+}
+
+.user__icon {
+    width: 40px;
+    height: 40px;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding: 5px;
+    background-color: rgb(255, 166, 0);
+    border-radius: 50%;
+}
+
+.user__icon img {
+    width: 100%;
+    height: 100%;
+}
+
+.user__menu {
+    display: none;
+    flex-direction: column;
+    gap: 1px;
+    border-radius: 8px;
+    overflow: hidden;
+    position: absolute;
+    top: 110%;
+    right: 40px;
+    width: 200px;
+    box-shadow: 0 0 4px rgba(0, 0, 0, 0.1);
+    background-color: #f8f8f8;
+    z-index: 5;
+}
+
+.user__menu--active {
+    display: flex;
+}
+
+.user__menu__btn {
+    box-shadow: 0 0 4px rgba(0, 0, 0, 0.1);
+    background-color: #ffffff;
+    border: none;
+}
+
+.user__menu__btn:hover {
+    background-color: rgba(0, 0, 0, 0.05);
+    transition: 0.2s;
+}
+
