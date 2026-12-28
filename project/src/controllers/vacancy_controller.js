@@ -35,6 +35,7 @@ module.exports = {
 
   async remove(req, res, next) {
     try {
+      console.log("id", req.params)
       await svc.remove(req.session.userId, req.params.id);
       res.status(204).end();
     } catch (e) { next(e); }

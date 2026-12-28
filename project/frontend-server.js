@@ -5,6 +5,8 @@ const http = require("http");
 const app = express();
 const port = 5500;
 
+console.log(__dirname)
+
 app.use("/frontend", express.static(path.join(__dirname, "frontend")));
 app.get("/", (req, res) => res.redirect("/frontend/pages/home.html"));
 

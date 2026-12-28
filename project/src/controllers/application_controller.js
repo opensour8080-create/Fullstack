@@ -15,6 +15,7 @@ module.exports = {
   },
   async vacancyResponses(req, res, next) {
     try {
+      console.log(req)
       res.json(await svc.getVacancyResponses(req.session.userId, req.params.id));
     } catch (e) { next(e); }
   },
